@@ -2,8 +2,17 @@ import assert from 'node:assert/strict';
 import { before, describe, it } from 'node:test';
 import { type Fixture, getVercelConfig, loadFixture } from './test-utils.ts';
 
-const destOf = (routes: { src?: string; dest?: string }[], src: string) =>
-	routes.find((route) => route.src === src)?.dest;
+const matchRouteByPathname = (
+	routes: { src?: string; dest?: string; middlewarePath?: string }[],
+	pathname: string,
+	includeMiddlewareRoute = false,
+) =>
+	routes.find(
+		(route) =>
+			route.src &&
+			RegExp(route.src).exec(pathname) &&
+			(includeMiddlewareRoute || !route.middlewarePath),
+	);
 
 /**
  * With `isr`, every route used to be pointed straight at the ISR function, so
@@ -53,37 +62,76 @@ describe('ISR with edge middleware', () => {
 		assert.equal(config.entrypoint, 'middleware.mjs');
 	});
 
-	it('points page routes at the middleware', { timeout: 30000 }, async () => {
+	it('points page routes at the _isr function', { timeout: 30000 }, async () => {
 		const { routes } = await getVercelConfig(fixture);
-
-		// Not `routes.some((r) => r.dest === '_middleware')`: the 404 catch-all
-		// always points there, so that passes even when no page route does.
-		assert.equal(destOf(routes, '^/$'), '_middleware');
-		assert.equal(destOf(routes, '^/cached/([^/]+?)/?$'), '_middleware');
+		assert.ok(matchRouteByPathname(routes, '/')?.dest?.startsWith('/_isr?'));
+		assert.ok(matchRouteByPathname(routes, '/cached/123')?.dest?.startsWith('/_isr?'));
 	});
 
-	it('points routes excluded from ISR at the middleware too', { timeout: 30000 }, async () => {
+	it('points routes excluded from ISR at the _render function', { timeout: 30000 }, async () => {
 		const { routes } = await getVercelConfig(fixture);
-		assert.equal(destOf(routes, '^/live$'), '_middleware');
+		assert.equal(matchRouteByPathname(routes, '/live')?.dest, '_render');
 	});
 
 	it('leaves internal endpoints on the serverless function', { timeout: 30000 }, async () => {
 		const { routes } = await getVercelConfig(fixture);
-		assert.equal(destOf(routes, '^/_image/?$'), '_render');
-		assert.equal(destOf(routes, '^/_server-islands/([^/]+?)/?$'), '_render');
+		assert.equal(matchRouteByPathname(routes, '/_image/')?.dest, '_render');
+		assert.equal(matchRouteByPathname(routes, '/_server-islands/abc')?.dest, '_render');
 	});
 
-	it('routes every on-demand route kind through the middleware', {
+	it('relays every on-demand route kind through the middleware route', {
 		timeout: 30000,
 	}, async () => {
 		const { routes } = await getVercelConfig(fixture);
-		assert.equal(destOf(routes, '^/api/data/?$'), '_middleware', 'endpoint');
-		assert.equal(destOf(routes, '^/404/?$'), '_middleware', '404 page');
+		assert.equal(
+			matchRouteByPathname(routes, '/live', true)?.middlewarePath,
+			'_middleware',
+			'endpoint',
+		);
+		assert.equal(
+			matchRouteByPathname(routes, '/404/', true)?.middlewarePath,
+			'_middleware',
+			'404 page',
+		);
+		assert.equal(
+			matchRouteByPathname(routes, '/notfound', true)?.middlewarePath,
+			'_middleware',
+			'404 page',
+		);
 	});
 
-	it('leaves prerendered pages as static files', { timeout: 30000 }, async () => {
+	it('relays every ISR route kind through the middleware route', {
+		timeout: 30000,
+	}, async () => {
 		const { routes } = await getVercelConfig(fixture);
-		assert.equal(destOf(routes, '^/static/?$'), undefined, 'no route: the file is served directly');
+		assert.equal(
+			matchRouteByPathname(routes, '/cached/123', true)?.middlewarePath,
+			'_middleware',
+			'cached',
+		);
+		assert.equal(
+			matchRouteByPathname(routes, '/', true)?.middlewarePath,
+			'_middleware',
+			'404 page',
+		);
+	});
+
+	it('does not relay internal routes through the middleware route', {
+		timeout: 30000,
+	}, async () => {
+		const { routes } = await getVercelConfig(fixture);
+		assert.equal(matchRouteByPathname(routes, '_astro', true), undefined);
+		assert.equal(matchRouteByPathname(routes, '_actions', true), undefined);
+		assert.equal(matchRouteByPathname(routes, '_server-islands', true), undefined);
+		assert.equal(matchRouteByPathname(routes, '_image', true), undefined);
+		assert.equal(matchRouteByPathname(routes, '_vercel', true), undefined);
+	});
+
+	it('leaves prerendered pages as static files routed via the _isr function', {
+		timeout: 30000,
+	}, async () => {
+		const { routes } = await getVercelConfig(fixture);
+		assert.ok(matchRouteByPathname(routes, '/static/')?.dest?.startsWith('/_isr?'));
 
 		const html = await fixture.readFile('../.vercel/output/static/static/index.html');
 		assert.ok(html.includes('<h1>Static</h1>'));
@@ -107,60 +155,27 @@ describe('ISR with edge middleware', () => {
 		assert.equal(config.exposeErrBody, undefined);
 	});
 
-	it('forwards cached routes to the ISR function', { timeout: 30000 }, async () => {
-		const url = await forwardedUrl('/');
-		assert.equal(url.pathname, '/_isr');
-		assert.equal(url.searchParams.get('x_astro_path'), '/');
-		assert.ok(
-			url.searchParams.get('x_astro_path_token'),
-			'the entrypoint ignores an untokened path',
-		);
-	});
-
-	it('forwards endpoints to the ISR function too', { timeout: 30000 }, async () => {
-		const url = await forwardedUrl('/api/data');
-		assert.equal(url.pathname, '/_isr');
-		assert.equal(url.searchParams.get('x_astro_path'), '/api/data');
-	});
-
-	it('forwards dynamic routes with their real path', { timeout: 30000 }, async () => {
-		const url = await forwardedUrl('/cached/42');
-		assert.equal(url.pathname, '/_isr');
-		// The path is the ISR cache key. Getting it wrong gives every page one entry.
-		assert.equal(url.searchParams.get('x_astro_path'), '/cached/42');
-	});
-
-	it('forwards routes excluded from ISR to the serverless function', {
+	it('forwards all routes to the exact same pathname (relies on Vercel routing)', {
 		timeout: 30000,
 	}, async () => {
-		// `/live` also matches the `[slug]` route, which is cached: an exclusion
-		// only holds if it is checked before the ISR patterns.
-		const url = await forwardedUrl('/live');
-		assert.equal(url.pathname, '/_render');
-		assert.equal(url.searchParams.get('x_astro_path'), '/live');
-	});
+		// _isr routes
+		assert.equal((await forwardedUrl('/')).pathname, '/');
+		assert.equal((await forwardedUrl('/api/data')).pathname, '/api/data');
+		assert.equal((await forwardedUrl('/static')).pathname, '/static');
+		assert.equal((await forwardedUrl('/old')).pathname, '/old');
+		assert.equal((await forwardedUrl('/cached')).pathname, '/cached');
 
-	it('gives each path rendered by the serverless function its own CDN cache key', {
-		timeout: 30000,
-	}, async () => {
-		// The CDN caches `Astro.cache.set()` responses by the forwarded URL. A bare
-		// `/_render` served one page's cached response for every path.
-		// https://github.com/withastro/astro/issues/18808
-		const url = await forwardedUrl('/live?foo=1');
-		assert.equal(url.pathname, '/_render');
-		assert.equal(url.searchParams.get('x_astro_path'), '/live?foo=1');
-		assert.ok(
-			url.searchParams.get('x_astro_path_token'),
-			'without the token, a direct request could fill the cache entry',
-		);
+		// _render routes
+		assert.equal((await forwardedUrl('/live')).pathname, '/live');
+		assert.equal((await forwardedUrl('/_image')).pathname, '/_image');
+		assert.equal((await forwardedUrl('/404')).pathname, '/404');
 	});
 
 	it('still caches the dynamic route the exclusion overlaps', {
 		timeout: 30000,
 	}, async () => {
-		const url = await forwardedUrl('/anything-else');
-		assert.equal(url.pathname, '/_isr');
-		assert.equal(url.searchParams.get('x_astro_path'), '/anything-else');
+		const { routes } = await getVercelConfig(fixture);
+		assert.ok(matchRouteByPathname(routes, '/anything-else')?.dest?.startsWith('/_isr?'));
 	});
 
 	it('renders paths no route matches instead of caching them', {
@@ -168,14 +183,8 @@ describe('ISR with edge middleware', () => {
 	}, async () => {
 		// The 404 catch-all reaches the middleware too. Forwarding those to `_isr`
 		// would give every unmatched URL a cache entry.
-		const url = await forwardedUrl('/no/such/page');
-		assert.equal(url.pathname, '/_render');
-		assert.equal(url.searchParams.get('x_astro_path'), '/no/such/page');
-	});
-
-	it('keeps the query string out of the cache key', { timeout: 30000 }, async () => {
-		const url = await forwardedUrl('/?foo=1');
-		assert.equal(url.searchParams.get('x_astro_path'), '/');
+		const { routes } = await getVercelConfig(fixture);
+		assert.equal(matchRouteByPathname(routes, '/no/such/page')?.dest, '_render');
 	});
 
 	/** The build's middleware secret, read back out of the generated middleware. */
@@ -183,7 +192,7 @@ describe('ISR with edge middleware', () => {
 		const bundle = await fixture.readFile(
 			'../.vercel/output/functions/_middleware.func/middleware.mjs',
 		);
-		const secret = /"x-astro-middleware-secret":\s*"([^"]+)"/.exec(bundle)?.[1];
+		const secret = /"x-astro-middleware-secret",\s*"([^"]+)"/.exec(bundle)?.[1];
 		assert.ok(secret, 'the generated middleware carries no secret');
 		return secret;
 	}
@@ -201,30 +210,17 @@ describe('ISR with edge middleware', () => {
 		return module.default.fetch(new Request(`https://example.com${path}`, { headers }));
 	}
 
-	it('keeps the query string the middleware forwarded', { timeout: 30000 }, async () => {
+	it('ignores extra query string the route rewrite passed through', {
+		timeout: 30000,
+	}, async () => {
 		const secret = await middlewareSecret();
-		// The query rides the header, not the forward URL: it must not be swallowed
-		// by the path override.
-		const response = await isrFetch(
-			`/_isr?x_astro_path=%2Fapi%2Fdata&x_astro_path_token=${secret}`,
-			{
-				'x-astro-middleware-secret': secret,
-				'x-astro-path': '/api/data?foo=bar',
-			},
-		);
-
-		assert.deepEqual(await response.json(), { ok: true, query: '?foo=bar' });
-	});
-
-	it('keeps the query string the route rewrite passed through', { timeout: 30000 }, async () => {
-		const secret = await middlewareSecret();
-		// No middleware header: `passQuery` leaves the client's query on the request
-		// while the path arrives as a param.
+		// No middleware header: `allowQuery` permits only 'x_astro_path' and
+		// 'x_astro_path_token' params
 		const response = await isrFetch(
 			`/_isr?x_astro_path=%2Fapi%2Fdata&x_astro_path_token=${secret}&foo=bar`,
 		);
 
-		assert.deepEqual(await response.json(), { ok: true, query: '?foo=bar' });
+		assert.deepEqual(await response.json(), { ok: true, query: '' });
 	});
 
 	it('still returns the response to the middleware', { timeout: 30000 }, async () => {
@@ -257,14 +253,14 @@ describe('ISR with edge middleware requested but no middleware file', () => {
 
 	it('routes straight to the ISR function', { timeout: 30000 }, async () => {
 		const { routes } = await getVercelConfig(fixture);
-		assert.match(destOf(routes, '^(/)$') ?? '', /^\/_isr\?/);
+		assert.ok(matchRouteByPathname(routes, '/')?.dest?.startsWith('/_isr?'));
 	});
 
 	it('wraps spread-route patterns in the capture group $1 references', {
 		timeout: 30000,
 	}, async () => {
 		const { routes } = await getVercelConfig(fixture);
-		assert.match(destOf(routes, '^((?:/(.*?))?/?)$') ?? '', /^\/_isr\?/);
+		assert.ok(matchRouteByPathname(routes, '/match-catch-all')?.dest?.startsWith('/_isr?'));
 	});
 
 	it('captures the full pathname as group 1 of the emitted root and spread patterns', {

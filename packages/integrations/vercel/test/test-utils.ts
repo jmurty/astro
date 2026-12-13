@@ -16,6 +16,7 @@ export interface VercelOutputConfig {
 		dest: string;
 		status: number;
 		headers: Record<string, string>;
+		middlewarePath?: string;
 		continue: boolean;
 		handle: string;
 	}>;

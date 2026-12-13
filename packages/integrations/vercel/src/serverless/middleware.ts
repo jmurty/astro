@@ -2,21 +2,7 @@ import { existsSync } from 'node:fs';
 import { builtinModules } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { AstroIntegrationLogger } from 'astro';
-import {
-	ASTRO_LOCALS_HEADER,
-	ASTRO_MIDDLEWARE_SECRET_HEADER,
-	ASTRO_PATH_HEADER,
-	ASTRO_PATH_PARAM,
-	ASTRO_PATH_TOKEN_PARAM,
-	NODE_PATH,
-} from './constants.js';
-
-export interface IsrForwarding {
-	/** Route patterns backed by the ISR function. */
-	isrRoutes: string[];
-	/** Route patterns `isr.exclude` keeps out of the cache; checked first. */
-	isrExcludedRoutes: string[];
-}
+import { ASTRO_LOCALS_HEADER, ASTRO_MIDDLEWARE_SECRET_HEADER } from './constants.js';
 
 /**
  * It generates the Vercel Edge Middleware file.
@@ -31,7 +17,6 @@ export interface IsrForwarding {
  * @param outPath
  * @param middlewareSecret
  * @param logger
- * @param isrForwarding Route patterns the generated `next()` forwards to `_isr`, if any
  * @returns {Promise<URL>} The path to the bundled file
  */
 export async function generateEdgeMiddleware(
@@ -41,14 +26,12 @@ export async function generateEdgeMiddleware(
 	outPath: URL,
 	middlewareSecret: string,
 	logger: AstroIntegrationLogger,
-	isrForwarding?: IsrForwarding,
 ): Promise<URL> {
 	const code = edgeMiddlewareTemplate(
 		astroMiddlewareEntryPointPath,
 		vercelEdgeMiddlewareHandlerPath,
 		middlewareSecret,
 		logger,
-		isrForwarding,
 	);
 	// https://vercel.com/docs/concepts/functions/edge-middleware#create-edge-middleware
 	const bundledFilePath = fileURLToPath(outPath);
@@ -151,7 +134,6 @@ function edgeMiddlewareTemplate(
 	vercelEdgeMiddlewareHandlerPath: URL,
 	middlewareSecret: string,
 	logger: AstroIntegrationLogger,
-	isrForwarding?: IsrForwarding,
 ) {
 	const middlewarePath = JSON.stringify(
 		fileURLToPath(astroMiddlewareEntryPointPath).replace(/\\/g, '/'),
@@ -173,31 +155,6 @@ function edgeMiddlewareTemplate(
 import { onRequest } from ${middlewarePath};
 import { createContext, trySerializeLocals } from 'astro/middleware';
 
-const isrRoutes = ${JSON.stringify(isrForwarding?.isrRoutes ?? [])}.map((source) => new RegExp(source));
-const isrExcludedRoutes = ${JSON.stringify(isrForwarding?.isrExcludedRoutes ?? [])}.map(
-	(source) => new RegExp(source),
-);
-
-const isCached = (pathname) =>
-	!isrExcludedRoutes.some((route) => route.test(pathname)) &&
-	isrRoutes.some((route) => route.test(pathname));
-
-// Cached routes go back through \`_isr\`, or every request would re-render.
-// Keep in step with \`getIsrPath\`.
-// The CDN caches responses by the forwarded URL, so it carries the path: under a
-// bare \`/${NODE_PATH}\`, every path would share the entry of the first page that
-// called \`Astro.cache.set()\` (https://github.com/withastro/astro/issues/18808).
-// It carries the query too, as a rendered page can depend on it. The token keeps
-// a direct request from filling the same entry.
-function forwardPath(pathname, search) {
-	const cached = isCached(pathname);
-	const params = new URLSearchParams({
-		'${ASTRO_PATH_PARAM}': cached ? pathname : pathname + search,
-		'${ASTRO_PATH_TOKEN_PARAM}': '${middlewareSecret}',
-	});
-	return (cached ? '/_isr?' : '/${NODE_PATH}?') + params.toString();
-}
-
 export default async function middleware(request, context) {
 	const ctx = createContext({
 		request,
@@ -205,33 +162,34 @@ export default async function middleware(request, context) {
 		clientAddress: request.headers.get('x-real-ip') || undefined,
 	});
 	Object.assign(ctx.locals, { vercel: { edge: context }, ...${handlerTemplateCall} });
-	const { origin, pathname, search } = new URL(request.url);
+	const { vercel, ...locals } = ctx.locals;
+
+	const requestHeaders = new Headers(request.headers);
+	requestHeaders.set('${ASTRO_MIDDLEWARE_SECRET_HEADER}', '${middlewareSecret}');
+	requestHeaders.set('${ASTRO_LOCALS_HEADER}', trySerializeLocals(locals));
+
 	const next = async () => {
-		const { vercel, ...locals } = ctx.locals;
-		const response = await fetch(new URL(forwardPath(pathname, search), request.url), {
+		const proxiedResponse = await fetch(request.url, {
 			method: request.method,
 			// Redirects from the rendered route must reach the client, not be followed here.
 			redirect: 'manual',
-			headers: {
-				...Object.fromEntries(request.headers.entries()),
-				'${ASTRO_MIDDLEWARE_SECRET_HEADER}': '${middlewareSecret}',
-				'${ASTRO_PATH_HEADER}': request.url.replace(origin, ''),
-				'${ASTRO_LOCALS_HEADER}': trySerializeLocals(locals)
-			},
+			headers: requestHeaders,
 			...(request.body ? { body: request.body, duplex: 'half' } : {}),
 		});
-		return new Response(response.body, {
-			status: response.status,
-			statusText: response.statusText,
-			headers: response.headers,
+
+		const response = new Response(proxiedResponse.body, {
+			status: proxiedResponse.status,
+			statusText: proxiedResponse.statusText,
+			headers: proxiedResponse.headers,
 		});
+
+		// Append cookies from Astro.cookies
+		for(const setCookieHeaderValue of ctx.cookies.headers()) {
+			response.headers.append('set-cookie', setCookieHeaderValue);
+		}
+		return response;
 	};
 
-	const response = await onRequest(ctx, next);
-	// Append cookies from Astro.cookies
-	for(const setCookieHeaderValue of ctx.cookies.headers()) {
-		response.headers.append('set-cookie', setCookieHeaderValue);
-	}
-	return response;
+	return await onRequest(ctx, next);
 }`;
 }

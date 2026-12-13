@@ -22,12 +22,24 @@ describe('Vercel edge middleware', () => {
 		assert.equal(contentsJSON.entrypoint, 'middleware.mjs');
 	});
 
-	it('deployment config points to the middleware edge function', { timeout: 30000 }, async () => {
+	it('deployment config contains a middleware edge function route', {
+		timeout: 30000,
+	}, async () => {
 		const { routes } = await getVercelConfig(build);
-		assert.equal(
-			routes.some((route) => route.dest === '_middleware'),
-			true,
+		const middlewareRoutes = routes.filter((route) => route.middlewarePath === '_middleware');
+		assert.equal(middlewareRoutes.length, 1);
+		assert.equal(middlewareRoutes[0].continue, true);
+	});
+
+	it('middleware edge function route precedes _render routes', { timeout: 30000 }, async () => {
+		const { routes } = await getVercelConfig(build);
+		const middlewareRouteIndex = routes.findIndex(
+			(route) => route.middlewarePath === '_middleware',
 		);
+		const firstRenderRouteIndex = routes.findIndex((route) => route.dest === '_render');
+		assert.notEqual(middlewareRouteIndex, -1);
+		assert.notEqual(firstRenderRouteIndex, -1);
+		assert.ok(middlewareRouteIndex < firstRenderRouteIndex);
 	});
 
 	it('edge sets Set-Cookie headers', { timeout: 30000 }, async () => {
@@ -87,7 +99,7 @@ describe('Vercel edge middleware', () => {
 		const requestedPaths: string[] = [];
 		const server = http.createServer((req, res) => {
 			requestedPaths.push(req.url!);
-			if (req.url!.startsWith('/_render?')) {
+			if (req.url!.startsWith('/foo')) {
 				res.writeHead(302, { Location: '/target' });
 				res.end();
 				return;
@@ -97,13 +109,17 @@ describe('Vercel edge middleware', () => {
 		await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
 		try {
 			const { port } = server.address() as AddressInfo;
-			const response = await module.default(new Request(`http://127.0.0.1:${port}/foo`), {});
+			const response = await module.default(
+				new Request(`http://127.0.0.1:${port}/foo?a=1&b=2`),
+				{},
+			);
 			assert.equal(response.status, 302);
 			assert.equal(response.headers.get('location'), '/target');
 			assert.equal(requestedPaths.length, 1);
 			const forwarded = new URL(requestedPaths[0], 'http://127.0.0.1');
-			assert.equal(forwarded.pathname, '/_render');
-			assert.equal(forwarded.searchParams.get('x_astro_path'), '/foo');
+			assert.equal(forwarded.pathname, '/foo');
+			assert.equal(forwarded.searchParams.get('a'), '1');
+			assert.equal(forwarded.searchParams.get('b'), '2');
 		} finally {
 			server.close();
 		}

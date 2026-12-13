@@ -3,10 +3,9 @@
 // so build-only dependencies would be loaded at runtime (see https://github.com/withastro/astro/issues/18328).
 
 /**
- * The edge function calls the node server at /_render,
- * with the original path as the value of this header.
+ * The edge function calls the ISR render function at /_isr,
+ * with the original path as the value of this path param.
  */
-export const ASTRO_PATH_HEADER = 'x-astro-path';
 export const ASTRO_PATH_PARAM = 'x_astro_path';
 
 /**

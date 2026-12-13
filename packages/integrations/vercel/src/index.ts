@@ -35,12 +35,11 @@ import {
 import {
 	ASTRO_LOCALS_HEADER,
 	ASTRO_MIDDLEWARE_SECRET_HEADER,
-	ASTRO_PATH_HEADER,
 	ASTRO_PATH_PARAM,
 	ASTRO_PATH_TOKEN_PARAM,
 	NODE_PATH,
 } from './serverless/constants.js';
-import { generateEdgeMiddleware, type IsrForwarding } from './serverless/middleware.js';
+import { generateEdgeMiddleware } from './serverless/middleware.js';
 import { createConfigPlugin } from './vite-plugin-config.js';
 
 const PACKAGE_NAME = '@astrojs/vercel';
@@ -48,7 +47,6 @@ const PACKAGE_NAME = '@astrojs/vercel';
 export {
 	ASTRO_LOCALS_HEADER,
 	ASTRO_MIDDLEWARE_SECRET_HEADER,
-	ASTRO_PATH_HEADER,
 	ASTRO_PATH_PARAM,
 	ASTRO_PATH_TOKEN_PARAM,
 	NODE_PATH,
@@ -456,14 +454,17 @@ export default function vercelAdapter({
 					}
 				}
 
-				const routeDefinitions: Array<{
-					src: string;
-					dest: string;
-				} | {
-					src: string;
-					middlewarePath: string;
-					continue: boolean;
-				}> = [];
+				const routeDefinitions: Array<
+					| {
+							src: string;
+							dest: string;
+					  }
+					| {
+							src: string;
+							middlewarePath: string;
+							continue: boolean;
+					  }
+				> = [];
 
 				if (_hasServerBuild) {
 					// Merge any includes from `vite.assetsInclude
@@ -497,10 +498,6 @@ export default function vercelAdapter({
 					);
 
 					const entryFile = new URL(_serverEntry, _buildTempFolder);
-					// Routes the edge middleware forwards to `_isr` instead of `_render`.
-					const isrRoutes: string[] = [];
-					// Checked first: a dynamic ISR route can also match an excluded path.
-					const isrExcludedRoutes: string[] = [];
 
 					// Add high-precedence route config to proxy most requests through
 					// edge middleware, excluding internal requests not generally managed
@@ -510,7 +507,9 @@ export default function vercelAdapter({
 						routeDefinitions.push({
 							// Apply custom matcher rules for edge middleware.
 							// Fall back to match all non-internal requests.
-							src: edgeMiddlewareMatcher ?? `/((?!_astro|_actions|${serverIslandPattern}|_image|_vercel).*)`,
+							src:
+								edgeMiddlewareMatcher ??
+								`/((?!_astro|_actions|${serverIslandPattern}|_image|_vercel).*)`,
 							middlewarePath: MIDDLEWARE_PATH,
 							continue: true,
 						});
@@ -534,11 +533,9 @@ export default function vercelAdapter({
 								// vercel interprets src as a regex pattern, so we need to escape it
 								const src = escapeRegex(route);
 								routeDefinitions.push({ src, dest: NODE_PATH });
-								isrExcludedRoutes.push(src);
 							}
 						}
 						await builder.buildISRFolder(entryFile, '_isr', isrConfig, _config.root);
-						const serverIslandPattern = `${_config.serverIslands.routePrefix}[name]`;
 						for (const route of routes) {
 							// Do not create _isr route entries for excluded routes
 							const excludeRouteFromIsr = isrConfig.exclude?.some((exclusion) => {
@@ -552,8 +549,9 @@ export default function vercelAdapter({
 							if (!excludeRouteFromIsr) {
 								let src = route.patternRegex.source;
 								const isInternal =
-									src.startsWith('^\\/_image') ||
-									(route.origin === 'internal' && route.pattern === serverIslandPattern);
+									route.origin === 'internal' &&
+									// Don't treat Astro defaults like 404, 500 etc as internal
+									!route.entrypoint.startsWith('astro-default-');
 
 								let dest = getIsrPath(middlewareSecret);
 								if (isInternal) {
@@ -564,10 +562,7 @@ export default function vercelAdapter({
 									src = wrapPatternInCaptureGroup(src);
 								}
 
-								if (!route.isPrerendered) {
-									routeDefinitions.push({ src, dest });
-									if (!isInternal) isrRoutes.push(src);
-								}
+								routeDefinitions.push({ src, dest });
 							}
 						}
 					} else {
@@ -580,7 +575,6 @@ export default function vercelAdapter({
 									dest: NODE_PATH,
 								});
 							}
-
 						}
 					}
 
@@ -589,7 +583,6 @@ export default function vercelAdapter({
 							_middlewareEntryPoint,
 							MIDDLEWARE_PATH,
 							middlewareSecret,
-							{ isrRoutes, isrExcludedRoutes },
 						);
 					}
 				}
@@ -610,9 +603,7 @@ export default function vercelAdapter({
 						// still get 404 from the server-rendered 404.astro page.
 						finalRoutes.push({
 							src,
-							dest: fourOhFourRoute.isPrerendered
-								? '/404.html'
-								: NODE_PATH,
+							dest: fourOhFourRoute.isPrerendered ? '/404.html' : NODE_PATH,
 							...(fourOhFourRoute.isPrerendered && { status: 404 }),
 						});
 					} else {
@@ -810,12 +801,7 @@ class VercelBuilder {
 		});
 	}
 
-	async buildMiddlewareFolder(
-		entry: URL,
-		functionName: string,
-		middlewareSecret: string,
-		isrForwarding?: IsrForwarding,
-	) {
+	async buildMiddlewareFolder(entry: URL, functionName: string, middlewareSecret: string) {
 		const functionFolder = new URL(`./functions/${functionName}.func/`, this.outDir);
 
 		await generateEdgeMiddleware(
@@ -825,7 +811,6 @@ class VercelBuilder {
 			new URL('./middleware.mjs', functionFolder),
 			middlewareSecret,
 			this.logger,
-			isrForwarding,
 		);
 
 		await writeJson(new URL(`./.vc-config.json`, functionFolder), {
