@@ -447,7 +447,10 @@ export default function vercelAdapter({
 				const routeDefinitions: Array<{
 					src: string;
 					dest: string;
-					middlewarePath?: string;
+				} | {
+					src: string;
+					middlewarePath: string;
+					continue: boolean;
 				}> = [];
 
 				if (_hasServerBuild) {
@@ -486,6 +489,18 @@ export default function vercelAdapter({
 					const isrRoutes: string[] = [];
 					// Checked first: a dynamic ISR route can also match an excluded path.
 					const isrExcludedRoutes: string[] = [];
+
+					// Add high-precedence route config to proxy most requests through
+					// edge middleware, excluding internal requests not generally managed
+					// by users
+					if (_middlewareEntryPoint) {
+						routeDefinitions.push({
+							src: "/((?!_astro|_actions|_server-islands|_image|_vercel).*)",
+							middlewarePath: MIDDLEWARE_PATH,
+							continue: true,
+						});
+					}
+
 					if (_buildOutput === 'server' && isr) {
 						const isrConfig = typeof isr === 'object' ? isr : {};
 						await builder.buildServerlessFolder(entryFile, NODE_PATH, _config.root);
@@ -500,11 +515,10 @@ export default function vercelAdapter({
 								return [exclusion];
 							});
 
-							const dest = _middlewareEntryPoint ? MIDDLEWARE_PATH : NODE_PATH;
 							for (const route of expandedExclusions) {
 								// vercel interprets src as a regex pattern, so we need to escape it
 								const src = escapeRegex(route);
-								routeDefinitions.push({ src, dest });
+								routeDefinitions.push({ src, dest: NODE_PATH });
 								isrExcludedRoutes.push(src);
 							}
 						}
@@ -529,9 +543,6 @@ export default function vercelAdapter({
 								let dest = getIsrPath(middlewareSecret);
 								if (isInternal) {
 									dest = NODE_PATH;
-								} else if (_middlewareEntryPoint) {
-									// The middleware has to run before the cache is consulted.
-									dest = MIDDLEWARE_PATH;
 								} else {
 									// `dest` references `$1`, so wrap `src` to make the full
 									// match the first capture group.
@@ -546,13 +557,15 @@ export default function vercelAdapter({
 						}
 					} else {
 						await builder.buildServerlessFolder(entryFile, NODE_PATH, _config.root);
-						const dest = _middlewareEntryPoint ? MIDDLEWARE_PATH : NODE_PATH;
 						for (const route of routes) {
-							if (!route.isPrerendered)
+							if (!route.isPrerendered) {
+								const src = route.patternRegex.source;
 								routeDefinitions.push({
-									src: route.patternRegex.source,
-									dest,
+									src,
+									dest: NODE_PATH,
 								});
+							}
+
 						}
 					}
 
@@ -573,6 +586,7 @@ export default function vercelAdapter({
 				}
 
 				if (fourOhFourRoute) {
+					const src = '/.*';
 					if (_buildOutput === 'server') {
 						// When the 404 page is prerendered, serve /404.html with a
 						// forced 404 status.  When it is server-rendered, forward to
@@ -580,17 +594,15 @@ export default function vercelAdapter({
 						// to valid routes can return 200.  Genuinely unmatched paths
 						// still get 404 from the server-rendered 404.astro page.
 						finalRoutes.push({
-							src: '/.*',
+							src,
 							dest: fourOhFourRoute.isPrerendered
 								? '/404.html'
-								: _middlewareEntryPoint
-									? MIDDLEWARE_PATH
-									: NODE_PATH,
+								: NODE_PATH,
 							...(fourOhFourRoute.isPrerendered && { status: 404 }),
 						});
 					} else {
 						finalRoutes.push({
-							src: '/.*',
+							src,
 							dest: '/404.html',
 							status: 404,
 						});
