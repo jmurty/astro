@@ -111,6 +111,16 @@ export async function generateEdgeMiddleware(
 			file: bundledFilePath,
 			format: 'esm',
 			minify: false,
+			// Permit use of dynamic imports by inlining to the bundled file
+			// Fixes error:
+			//
+			//   [INVALID_OPTION] Invalid value for option "output.file" - When
+			//   building multiple chunks, the "output.dir" option must be used,
+			//   not "output.file". You may set `output.codeSplitting` to
+			//   `false` when using dynamic imports.
+			//
+			// https://rolldown.rs/reference/OutputOptions.codeSplitting
+			codeSplitting: false,
 		});
 	} finally {
 		await bundle.close();
