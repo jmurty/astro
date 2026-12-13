@@ -194,6 +194,17 @@ export interface VercelServerlessConfig {
 	 */
 	edgeMiddleware?: boolean;
 
+	/**
+	 * Define matcher to set which request paths will or will not be processed by edge middleware.
+	 * If not set, the following matcher rule is applied to process all requests except those used
+	 * for internal Astro or Vercel features:
+	 *
+	 *     "/((?!_astro|_actions|_server-islands|_image|_vercel).*)"
+	 *
+	 * Matcher rules must use Vercel's syntax: https://vercel.com/docs/routing-middleware#path-matching
+	 */
+	edgeMiddlewareMatcher?: string;
+
 	/** The maximum duration (in seconds) that Serverless Functions can run before timing out. See the [Vercel documentation](https://vercel.com/docs/functions/serverless-functions/runtimes#maxduration) for the default and maximum limit for your account plan. */
 	maxDuration?: number;
 
@@ -256,6 +267,7 @@ export default function vercelAdapter({
 	devImageService = 'sharp',
 	middlewareMode,
 	edgeMiddleware,
+	edgeMiddlewareMatcher,
 	maxDuration,
 	isr = false,
 	skewProtection = process.env.VERCEL_SKEW_PROTECTION_ENABLED === '1',
@@ -494,8 +506,11 @@ export default function vercelAdapter({
 					// edge middleware, excluding internal requests not generally managed
 					// by users
 					if (_middlewareEntryPoint) {
+						const serverIslandPattern = `${_config.serverIslands.routePrefix}[name]`;
 						routeDefinitions.push({
-							src: "/((?!_astro|_actions|_server-islands|_image|_vercel).*)",
+							// Apply custom matcher rules for edge middleware.
+							// Fall back to match all non-internal requests.
+							src: edgeMiddlewareMatcher ?? `/((?!_astro|_actions|${serverIslandPattern}|_image|_vercel).*)`,
 							middlewarePath: MIDDLEWARE_PATH,
 							continue: true,
 						});
