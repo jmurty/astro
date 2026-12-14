@@ -19,6 +19,7 @@
   "exports": {
     ".": "./dist/index.js",
     "./entrypoint": "./dist/serverless/entrypoint.js",
+    "./middleware": "./dist/serverless/middleware.js",
     "./serverless/entrypoint": "./dist/serverless/entrypoint.js",
     "./build-image-service": "./dist/image/build-service.js",
     "./dev-image-service": "./dist/image/dev-service.js",

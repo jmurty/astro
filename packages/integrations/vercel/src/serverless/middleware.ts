@@ -4,6 +4,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { AstroIntegrationLogger } from 'astro';
 import { ASTRO_LOCALS_HEADER, ASTRO_MIDDLEWARE_SECRET_HEADER } from './constants.js';
 
+const ASTRO_IS_PROXIED_VIA_EDGE_MIDDLEWARE_HEADER = 'x-astro-is-proxied-via-edge-middleware';
+
 /**
  * It generates the Vercel Edge Middleware file.
  *
@@ -129,6 +131,15 @@ function isNodeBuiltin(id: string): boolean {
 	return builtinModules.includes(name);
 }
 
+/**
+ * Return true if the given `request` is being proxied via edge middleware, in
+ * which case you may wish to skip middleware logic that would otherwise be
+ * duplicated.
+ */
+export function isProxiedViaEdgeMiddleware(request: { headers: Headers }) {
+	return Boolean(request.headers.get(ASTRO_IS_PROXIED_VIA_EDGE_MIDDLEWARE_HEADER));
+}
+
 function edgeMiddlewareTemplate(
 	astroMiddlewareEntryPointPath: URL,
 	vercelEdgeMiddlewareHandlerPath: URL,
@@ -169,6 +180,8 @@ export default async function middleware(request, context) {
 	const requestHeaders = new Headers(request.headers);
 	requestHeaders.set('${ASTRO_MIDDLEWARE_SECRET_HEADER}', '${middlewareSecret}');
 	requestHeaders.set('${ASTRO_LOCALS_HEADER}', trySerializeLocals(locals));
+
+	requestHeaders.set('${ASTRO_IS_PROXIED_VIA_EDGE_MIDDLEWARE_HEADER}', '1');
 
 	const next = async () => {
 		const proxiedResponse = await fetch(request.url, {
