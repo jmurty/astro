@@ -1,5 +1,6 @@
 import { cpSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import type { waitUntil, next } from '@vercel/functions';
 import { emptyDir, removeDir, writeJson } from '@astrojs/internal-helpers/fs';
 import {
 	getTransformedRoutes,
@@ -19,7 +20,6 @@ import type {
 } from 'astro';
 import { AstroError } from 'astro/errors';
 import { globSync } from 'tinyglobby';
-import type {EdgeMiddlewareLocals} from "./types.js";
 import {
 	type DevImageService,
 	getAstroImageConfig,
@@ -42,8 +42,6 @@ import {
 } from './serverless/constants.js';
 import { generateEdgeMiddleware } from './serverless/middleware.js';
 import { createConfigPlugin } from './vite-plugin-config.js';
-
-export type {EdgeMiddlewareLocals};
 
 const PACKAGE_NAME = '@astrojs/vercel';
 
@@ -891,4 +889,13 @@ function createRoutesWithStaticHeaders(
 	}
 
 	return vercelHeaders;
+}
+
+export interface EdgeMiddlewareLocals {
+	vercel: {
+		edge: {
+			waitUntil: typeof waitUntil;
+			next: typeof next;
+		};
+	};
 }
