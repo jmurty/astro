@@ -151,9 +151,11 @@ function edgeMiddlewareTemplate(
 	} else {
 	}
 	return `
-	${handlerTemplateImport}
+${handlerTemplateImport}
 import { onRequest } from ${middlewarePath};
 import { createContext, trySerializeLocals } from 'astro/middleware';
+
+import { next as vercelNext } from "@vercel/functions";
 
 export default async function middleware(request, context) {
 	const ctx = createContext({
@@ -187,8 +189,30 @@ export default async function middleware(request, context) {
 		for(const setCookieHeaderValue of ctx.cookies.headers()) {
 			response.headers.append('set-cookie', setCookieHeaderValue);
 		}
+
 		return response;
 	};
+
+	// Provide a customised version of the Vercel routing middlewere 'next()'
+	// helper. Return the result of this function instead of the default next
+	// function to trigger Vercel's routing middleware handling
+	ctx.locals.vercel.edge.next = (init) => {
+		for (const [key, value] of init?.request?.headers ?? []) {
+			requestHeaders.set(key, value);
+		}
+
+		const responseHeaders = new Headers(init?.headers ?? {});
+
+		// Append cookies from Astro.cookies
+		for(const setCookieHeaderValue of ctx.cookies.headers()) {
+			responseHeaders.append('set-cookie', setCookieHeaderValue);
+		}
+
+		return vercelNext({
+			request: { headers: requestHeaders },
+			headers: responseHeaders,
+ 		});
+ 	};
 
 	return await onRequest(ctx, next);
 }`;
