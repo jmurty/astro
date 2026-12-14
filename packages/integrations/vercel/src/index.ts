@@ -19,6 +19,7 @@ import type {
 } from 'astro';
 import { AstroError } from 'astro/errors';
 import { globSync } from 'tinyglobby';
+import type {EdgeMiddlewareLocals} from "./types.js";
 import {
 	type DevImageService,
 	getAstroImageConfig,
@@ -41,6 +42,8 @@ import {
 } from './serverless/constants.js';
 import { generateEdgeMiddleware } from './serverless/middleware.js';
 import { createConfigPlugin } from './vite-plugin-config.js';
+
+export type {EdgeMiddlewareLocals};
 
 const PACKAGE_NAME = '@astrojs/vercel';
 
@@ -390,7 +393,7 @@ export default function vercelAdapter({
 								logger.error(
 									`
 	Your "vercel.json" \`trailingSlash\` configuration (set to \`${vercelConfig.trailingSlash}\`) will conflict with your Astro \`trailingSlash\` configuration (set to \`${JSON.stringify(config.trailingSlash)}\`).
-	This would cause infinite redirects or duplicate content issues. 
+	This would cause infinite redirects or duplicate content issues.
 	Please remove the \`trailingSlash\` configuration from your \`vercel.json\` file or Astro config.
 `,
 								);
