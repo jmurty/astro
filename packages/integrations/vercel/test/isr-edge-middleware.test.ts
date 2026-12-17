@@ -234,7 +234,7 @@ describe('ISR with edge middleware', () => {
 		globalThis.fetch = async () => new Response('ok');
 		try {
 			const response = await module.default(new Request('http://example.com/'), {});
-			assert.equal(response.headers.get('x-astro-middleware'), 'ran');
+			assert.equal(response.headers.get('x-response-header'), 'response-header-value');
 		} finally {
 			globalThis.fetch = originalFetch;
 		}
@@ -351,5 +351,84 @@ describe('ISR with edge middleware requested but no middleware file', () => {
 		await assert.rejects(() =>
 			fixture.readFile('../.vercel/output/functions/_middleware.func/.vc-config.json'),
 		);
+	});
+});
+
+describe('Middleware applies cookies and cache directives', () => {
+	let middlewareModule: undefined | { default: (request: Request, args: any) => Promise<Response> };
+
+	const headersToObject = (headers: HeadersInit | undefined) =>
+		Object.fromEntries(new Headers(headers));
+
+	const runMiddleware = async (path: string) => {
+		let proxiedUrl: string | undefined;
+		let proxiedRequest: RequestInit | undefined;
+		let response: Response | undefined;
+
+		const originalFetch = globalThis.fetch;
+		globalThis.fetch = async (url, request) => {
+			proxiedUrl = String(url);
+			proxiedRequest = request;
+
+			return new Response('ok');
+		};
+		try {
+			response = await middlewareModule?.default(new Request(`http://example.com${path}`), {});
+		} finally {
+			globalThis.fetch = originalFetch;
+		}
+
+		return { proxiedUrl, proxiedRequest, response };
+	};
+
+	before(async () => {
+		const fixture = await loadFixture({
+			root: './fixtures/isr-with-edge-middleware/',
+		});
+		await fixture.build({});
+
+		const middleware = new URL(
+			'../.vercel/output/functions/_middleware.func/middleware.mjs',
+			fixture.config.outDir,
+		);
+		middlewareModule = await import(middleware.href);
+	});
+
+	it('edge middleware applies request and response headers to proxied requests', {
+		timeout: 30000,
+	}, async () => {
+		// _isr route
+		let mwResult = await runMiddleware('/');
+		assert.equal(
+			headersToObject(mwResult.response?.headers)['x-response-header'],
+			'response-header-value',
+		);
+		assert.equal(
+			headersToObject(mwResult.proxiedRequest?.headers)['x-request-header'],
+			'request-header-value',
+		);
+
+		// _render route
+		mwResult = await runMiddleware('/live');
+		assert.equal(
+			headersToObject(mwResult.response?.headers)['x-response-header'],
+			'response-header-value',
+		);
+		assert.equal(
+			headersToObject(mwResult.proxiedRequest?.headers)['x-request-header'],
+			'request-header-value',
+		);
+	});
+
+	it('edge middleware applies cookies to proxied responses', {
+		timeout: 30000,
+	}, async () => {
+		// _isr route
+		let mwResult = await runMiddleware('/');
+		assert.equal(headersToObject(mwResult.response?.headers)['set-cookie'], 'cookie=cookie-value');
+
+		// _render route
+		mwResult = await runMiddleware('/live');
+		assert.equal(headersToObject(mwResult.response?.headers)['set-cookie'], 'cookie=cookie-value');
 	});
 });

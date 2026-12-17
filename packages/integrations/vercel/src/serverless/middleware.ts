@@ -184,6 +184,11 @@ export default async function middleware(request, context) {
 	requestHeaders.set('${ASTRO_IS_PROXIED_VIA_EDGE_MIDDLEWARE_HEADER}', '1');
 
 	const next = async () => {
+		// Apply request headers from context
+		for (const [name, value] of ctx.request.headers) {
+			requestHeaders.set(name, value);
+		}
+
 		const proxiedResponse = await fetch(request.url, {
 			method: request.method,
 			// Redirects from the rendered route must reach the client, not be followed here.
@@ -210,8 +215,14 @@ export default async function middleware(request, context) {
 	// helper. Return the result of this function instead of the default next
 	// function to trigger Vercel's routing middleware handling
 	ctx.locals.vercel.edge.next = (init) => {
-		for (const [key, value] of init?.request?.headers ?? []) {
-			requestHeaders.set(key, value);
+		// Apply request headers from context
+		for (const [name, value] of ctx.request.headers) {
+			requestHeaders.set(name, value);
+		}
+
+		// Apply provided request headers (may override headers from context)
+		for (const [name, value] of init?.request?.headers ?? []) {
+			requestHeaders.set(name, value);
 		}
 
 		const responseHeaders = new Headers(init?.headers ?? {});
