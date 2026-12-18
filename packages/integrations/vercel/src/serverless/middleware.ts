@@ -177,6 +177,11 @@ export default async function middleware(request, context) {
 	Object.assign(ctx.locals, { vercel: { edge: context }, ...${handlerTemplateCall} });
 	const { vercel, ...locals } = ctx.locals;
 
+	// Apply cache provided from context if available
+	if (context.cache) {
+		ctx.cache = context.cache;
+	}
+
 	const requestHeaders = new Headers(request.headers);
 	requestHeaders.set('${ASTRO_MIDDLEWARE_SECRET_HEADER}', '${middlewareSecret}');
 	requestHeaders.set('${ASTRO_LOCALS_HEADER}', trySerializeLocals(locals));
@@ -208,6 +213,9 @@ export default async function middleware(request, context) {
 			response.headers.append('set-cookie', setCookieHeaderValue);
 		}
 
+		// Apply cache headers from Astro.cache
+		ctx.cache[Symbol.for('astro:cache:apply')]?.(response, ctx.request)
+
 		return response;
 	};
 
@@ -231,6 +239,9 @@ export default async function middleware(request, context) {
 		for(const setCookieHeaderValue of ctx.cookies.headers()) {
 			responseHeaders.append('set-cookie', setCookieHeaderValue);
 		}
+
+		// Apply cache headers from Astro.cache
+		ctx.cache[Symbol.for('astro:cache:apply')]?.({headers: responseHeaders}, ctx.request)
 
 		return vercelNext({
 			request: { headers: requestHeaders },
