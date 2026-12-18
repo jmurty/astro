@@ -136,8 +136,8 @@ function isNodeBuiltin(id: string): boolean {
  * which case you may wish to skip middleware logic that would otherwise be
  * duplicated.
  */
-export function isProxiedViaEdgeMiddleware(request: { headers: Headers }) {
-	return Boolean(request.headers.get(ASTRO_IS_PROXIED_VIA_EDGE_MIDDLEWARE_HEADER));
+export function isProxiedViaEdgeMiddleware(request: { headers?: Headers | HeadersInit }) {
+	return Boolean(new Headers(request.headers).get(ASTRO_IS_PROXIED_VIA_EDGE_MIDDLEWARE_HEADER));
 }
 
 function edgeMiddlewareTemplate(
@@ -229,7 +229,7 @@ export default async function middleware(request, context) {
 		}
 
 		// Apply provided request headers (may override headers from context)
-		for (const [name, value] of init?.request?.headers ?? []) {
+		for (const [name, value] of new Headers(init?.request?.headers)) {
 			requestHeaders.set(name, value);
 		}
 

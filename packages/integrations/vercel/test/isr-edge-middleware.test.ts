@@ -363,7 +363,7 @@ describe('Middleware applies cookies and cache directives', () => {
 	const headersToObject = (headers: HeadersInit | undefined) =>
 		Object.fromEntries(new Headers(headers));
 
-	const runMiddleware = async (path: string) => {
+	const runMiddleware = async (path: string, verceRouting?: boolean) => {
 		let proxiedUrl: string | undefined;
 		let proxiedRequest: RequestInit | undefined;
 		let response: Response | undefined;
@@ -376,9 +376,14 @@ describe('Middleware applies cookies and cache directives', () => {
 			return new Response('ok');
 		};
 		try {
-			response = await middlewareModule?.default(new Request(`http://example.com${path}`), {
-				cache: new AstroCache(cacheVercelModule?.default() ?? null),
-			});
+			response = await middlewareModule?.default(
+				new Request(`http://example.com${path}`, {
+					headers: { 'x-vercel-routing': verceRouting ? '1' : '' },
+				}),
+				{
+					cache: new AstroCache(cacheVercelModule?.default() ?? null),
+				},
+			);
 		} finally {
 			globalThis.fetch = originalFetch;
 		}
@@ -400,6 +405,40 @@ describe('Middleware applies cookies and cache directives', () => {
 
 		const cacheVercelURL = new URL('../../../../src/cache/provider.ts', fixture.config.outDir);
 		cacheVercelModule = await import(cacheVercelURL.href);
+	});
+
+	it('edge middleware sets request header to let nested middleware know it has been invoked', {
+		timeout: 30000,
+	}, async () => {
+		const vercelRouting = true;
+
+		// _isr route
+		let mwResult = await runMiddleware('/');
+		assert.equal(
+			headersToObject(mwResult.proxiedRequest?.headers)['x-astro-is-proxied-via-edge-middleware'],
+			'1',
+		);
+		mwResult = await runMiddleware('/', vercelRouting);
+		assert.equal(
+			headersToObject(mwResult.response?.headers)[
+				'x-middleware-request-x-astro-is-proxied-via-edge-middleware'
+			],
+			'1',
+		);
+
+		// _render route
+		mwResult = await runMiddleware('/live');
+		assert.equal(
+			headersToObject(mwResult.proxiedRequest?.headers)['x-astro-is-proxied-via-edge-middleware'],
+			'1',
+		);
+		mwResult = await runMiddleware('/live', vercelRouting);
+		assert.equal(
+			headersToObject(mwResult.response?.headers)[
+				'x-middleware-request-x-astro-is-proxied-via-edge-middleware'
+			],
+			'1',
+		);
 	});
 
 	it('edge middleware applies request and response headers to proxied requests', {
@@ -428,6 +467,48 @@ describe('Middleware applies cookies and cache directives', () => {
 		);
 	});
 
+	it('edge middleware applies request and response headers to vercel routed requests', {
+		timeout: 30000,
+	}, async () => {
+		const vercelRouting = true;
+
+		// _isr route
+		let mwResult = await runMiddleware('/', vercelRouting);
+		assert.equal(
+			headersToObject(mwResult.response?.headers)['x-response-header'],
+			'response-header-value',
+		);
+		assert.equal(
+			headersToObject(mwResult.response?.headers)['x-middleware-request-x-request-header'],
+			'request-header-value',
+		);
+		// Additional header applied to Vercel routed requests in test middleware
+		assert.equal(
+			headersToObject(mwResult.response?.headers)[
+				'x-middleware-request-x-request-header-vercel-routing'
+			],
+			'1',
+		);
+
+		// _render route
+		mwResult = await runMiddleware('/live', vercelRouting);
+		assert.equal(
+			headersToObject(mwResult.response?.headers)['x-response-header'],
+			'response-header-value',
+		);
+		assert.equal(
+			headersToObject(mwResult.response?.headers)['x-middleware-request-x-request-header'],
+			'request-header-value',
+		);
+		// Additional header applied to Vercel routed requests in test middleware
+		assert.equal(
+			headersToObject(mwResult.response?.headers)[
+				'x-middleware-request-x-request-header-vercel-routing'
+			],
+			'1',
+		);
+	});
+
 	it('edge middleware applies cookies to proxied responses', {
 		timeout: 30000,
 	}, async () => {
@@ -437,6 +518,20 @@ describe('Middleware applies cookies and cache directives', () => {
 
 		// _render route
 		mwResult = await runMiddleware('/live');
+		assert.equal(headersToObject(mwResult.response?.headers)['set-cookie'], 'cookie=cookie-value');
+	});
+
+	it('edge middleware applies cookies to vercel routed responses', {
+		timeout: 30000,
+	}, async () => {
+		const vercelRouting = true;
+
+		// _isr route
+		let mwResult = await runMiddleware('/', vercelRouting);
+		assert.equal(headersToObject(mwResult.response?.headers)['set-cookie'], 'cookie=cookie-value');
+
+		// _render route
+		mwResult = await runMiddleware('/live', vercelRouting);
 		assert.equal(headersToObject(mwResult.response?.headers)['set-cookie'], 'cookie=cookie-value');
 	});
 
@@ -456,6 +551,34 @@ describe('Middleware applies cookies and cache directives', () => {
 
 		// _render route
 		mwResult = await runMiddleware('/live');
+		assert.equal(
+			headersToObject(mwResult.response?.headers)['vercel-cdn-cache-control'],
+			'public, max-age=15, stale-while-revalidate=1',
+		);
+		assert.equal(
+			headersToObject(mwResult.response?.headers)['vercel-cache-tag'],
+			'cache-tag,astro-path:/live',
+		);
+	});
+
+	it('edge middleware applies cache directives to vercel routed responses', {
+		timeout: 30000,
+	}, async () => {
+		const vercelRouting = true;
+
+		// _isr route
+		let mwResult = await runMiddleware('/', vercelRouting);
+		assert.equal(
+			headersToObject(mwResult.response?.headers)['vercel-cdn-cache-control'],
+			'public, max-age=15, stale-while-revalidate=1',
+		);
+		assert.equal(
+			headersToObject(mwResult.response?.headers)['vercel-cache-tag'],
+			'cache-tag,astro-path:/',
+		);
+
+		// _render route
+		mwResult = await runMiddleware('/live', vercelRouting);
 		assert.equal(
 			headersToObject(mwResult.response?.headers)['vercel-cdn-cache-control'],
 			'public, max-age=15, stale-while-revalidate=1',
