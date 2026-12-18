@@ -504,7 +504,11 @@ export default function vercelAdapter({
 					// edge middleware, excluding internal requests not generally managed
 					// by users
 					if (_middlewareEntryPoint) {
-						const serverIslandPattern = `${_config.serverIslands.routePrefix}[name]`;
+						// Build configurable server islands route prefix and adjust to
+						// be suitable as regexp path exclusion fragment
+						const serverIslandPrefix = `${_config.base.replace(/\/$/, '')}${_config.serverIslands.routePrefix}`;
+						const serverIslandPattern = serverIslandPrefix.replace(/^\//, '').replace(/\/$/, '');
+
 						routeDefinitions.push({
 							// Apply custom matcher rules for edge middleware.
 							// Fall back to match all non-internal requests.

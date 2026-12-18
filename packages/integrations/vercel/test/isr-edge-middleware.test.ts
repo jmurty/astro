@@ -118,15 +118,57 @@ describe('ISR with edge middleware', () => {
 		);
 	});
 
-	it('does not relay internal routes through the middleware route', {
+	it('does not relay internal routes through the middleware route (default edgeMiddlewareMatcher config)', {
 		timeout: 30000,
 	}, async () => {
 		const { routes } = await getVercelConfig(fixture);
-		assert.equal(matchRouteByPathname(routes, '_astro', true), undefined);
-		assert.equal(matchRouteByPathname(routes, '_actions', true), undefined);
-		assert.equal(matchRouteByPathname(routes, '_server-islands', true), undefined);
-		assert.equal(matchRouteByPathname(routes, '_image', true), undefined);
-		assert.equal(matchRouteByPathname(routes, '_vercel', true), undefined);
+		const withMiddleware = true;
+		// Despite matching routes with middleware, destination is not '_middleware'
+		assert.equal(matchRouteByPathname(routes, '/_image', withMiddleware)?.dest, '_render');
+		assert.ok(matchRouteByPathname(routes, '/_actions', withMiddleware)?.dest?.startsWith('/_isr'));
+		assert.ok(
+			matchRouteByPathname(routes, '/_server-islands', withMiddleware)?.dest?.startsWith('/_isr'),
+		);
+		assert.ok(matchRouteByPathname(routes, '/_astro', withMiddleware)?.dest?.startsWith('/_isr'));
+		assert.ok(matchRouteByPathname(routes, '/_vercel', withMiddleware)?.dest?.startsWith('/_isr'));
+	});
+
+	it('respects custom edgeMiddlewareMatcher config', {
+		timeout: 30000,
+	}, async () => {
+		const customFixture = await loadFixture({
+			root: './fixtures/edge-middleware-with-custom-matcher/',
+		});
+		await customFixture.build({});
+
+		const { routes } = await getVercelConfig(customFixture);
+		const withMiddleware = true;
+
+		assert.equal(
+			matchRouteByPathname(routes, '/page-not-via-middleware', withMiddleware)?.dest,
+			'_render', // Matches _render not _middleware
+		);
+		assert.equal(
+			matchRouteByPathname(routes, '/page-via-middleware', withMiddleware)?.middlewarePath,
+			'_middleware',
+		);
+		assert.equal(
+			matchRouteByPathname(routes, '/page-via-middleware', !withMiddleware)?.dest,
+			'_render',
+		);
+
+		assert.equal(
+			matchRouteByPathname(routes, '/api/not-via-middleware', withMiddleware)?.dest,
+			'_render', // Matches _render not _middleware
+		);
+		assert.equal(
+			matchRouteByPathname(routes, '/api/via-middleware', withMiddleware)?.middlewarePath,
+			'_middleware',
+		);
+		assert.equal(
+			matchRouteByPathname(routes, '/api/via-middleware', !withMiddleware)?.dest,
+			'_render',
+		);
 	});
 
 	it('leaves prerendered pages as static files routed via the _isr function', {
